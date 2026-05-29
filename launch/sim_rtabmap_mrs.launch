@@ -1,0 +1,217 @@
+<launch>
+  <!-- ========================================================= -->
+  <!-- RTAB-Map RGB-D + IMU SLAM-only + passive publishing nodes -->
+  <!--                                                          -->
+  <!-- Ownership:                                               -->
+  <!--   /rtabmap/rtabmap       publishes map  -> odom          -->
+  <!--   /rtabmap/rgbd_odometry publishes odom -> uav1/fcu      -->
+  <!--                                                          -->
+  <!-- Important: no external odom bridge is launched here.     -->
+  <!-- /uav1/estimation_manager/odom_main is NOT used by RTAB.  -->
+  <!-- This launch keeps only SLAM, depth cloud, ESDF and RViz.  -->
+  <!-- ========================================================= -->
+
+  <param name="use_sim_time" value="true"/>
+
+  <!-- ========================= -->
+  <!-- Core topics / frames       -->
+  <!-- ========================= -->
+  <arg name="rgb_topic" default="/uav1/front_rgbd/color/image_raw"/>
+  <arg name="depth_topic" default="/uav1/front_rgbd/aligned_depth_to_color/image_raw"/>
+  <arg name="camera_info_topic" default="/uav1/front_rgbd/aligned_depth_to_color/camera_info"/>
+  <arg name="imu_topic" default="/uav1/mavros/imu/data"/>
+
+  <arg name="base_frame" default="uav1/fcu"/>
+  <arg name="odom_frame" default="odom"/>
+  <arg name="map_frame" default="map"/>
+
+  <!-- ========================= -->
+  <!-- Optional module switches   -->
+  <!-- ========================= -->
+  <arg name="launch_depth2cloud" default="true"/>
+  <arg name="launch_voxblox" default="true"/>
+  <arg name="launch_rviz" default="true"/>
+  <arg name="record_drift_eval_bag" default="true"/>
+
+  <!-- RTAB-Map visualization. Keep false to avoid launching a second RViz. -->
+  <arg name="rtabmap_viz" default="true"/>
+
+  <!-- ========================= -->
+  <!-- Depth cloud / Voxblox      -->
+  <!-- ========================= -->
+  <arg name="depth_cloud_topic" default="/points"/>
+  <arg name="voxblox_world_frame" default="odom"/>
+  <arg name="voxblox_launch_prefix" default="kitty --title esdf_server -e"/>
+
+  <!-- ========================= -->
+  <!-- Bags / RViz                -->
+  <!-- ========================= -->
+  <arg name="drift_eval_bag_file" default="/workspaces/View_planning_ws/flight_records/Thesis_paper/Dynamic_enviroment/Our/Our_dynamic_e_1_5.bag"/>
+  <arg name="rviz_config" default="$(find rtabmap_runner)/rviz/d455_view.rviz"/>
+
+  <!-- ========================================================= -->
+  <!-- RTAB-Map RGB-D + IMU SLAM                                -->
+  <!-- ========================================================= -->
+  <include file="$(find rtabmap_ros)/launch/rtabmap.launch">
+
+    <!-- RGB-D mode. Do not add subscribe_depth; older Noetic launch files reject it. -->
+    <arg name="stereo" value="false"/>
+    <arg name="depth" value="true"/>
+    <arg name="subscribe_rgb" value="true"/>
+    <arg name="rgbd_sync" value="true"/>
+
+    <!-- Approx sync. Increase to 0.03 if images are being dropped. -->
+    <arg name="approx_sync" value="true"/>
+    <arg name="approx_sync_max_interval" value="0.03"/>
+    <arg name="queue_size" value="50"/>
+    <!-- Frames -->
+    <arg name="frame_id" value="$(arg base_frame)"/>
+    <arg name="odom_frame_id" value="$(arg odom_frame)"/>
+    <arg name="map_frame_id" value="$(arg map_frame)"/>
+
+    <!-- Critical ownership:
+         rgbd_odometry publishes odom -> uav1/fcu.
+         rtabmap publishes map -> odom.
+    -->
+    <arg name="publish_tf_odom" value="true"/>
+    <arg name="publish_tf_map" value="true"/>
+
+    <!-- Use RTAB-Map visual odometry, not ICP/external odometry. -->
+    <arg name="visual_odometry" value="true"/>
+    <arg name="icp_odometry" value="false"/>
+
+    <!-- Camera topics -->
+    <arg name="rgb_topic" value="$(arg rgb_topic)"/>
+    <arg name="depth_topic" value="$(arg depth_topic)"/>
+    <arg name="camera_info_topic" value="$(arg camera_info_topic)"/>
+
+    <!-- IMU -->
+    <arg name="imu_topic" value="$(arg imu_topic)"/>
+    <arg name="wait_imu_to_init" value="true"/>
+
+    <!-- Avoid default RTAB-Map RViz; use the custom RViz node below. -->
+    <arg name="rviz" value="false"/>
+    <arg name="rtabmap_viz" value="$(arg rtabmap_viz)"/>
+
+    <!-- Strict mapping / loop closure parameters. -->
+  <arg name="rtabmap_args" value="
+  --delete_db_on_start
+
+  --Reg/Force3DoF false
+
+  --RGBD/OptimizeMaxError 0.5
+
+  --Grid/FromDepth true
+  --Grid/RangeMax 6.0
+  --Grid/DepthDecimation 2
+
+  --Optimizer/VarianceIgnored false
+"/>
+    <!-- Strict RGB-D odometry parameters.
+         Odom/ResetCountdown=0 prevents automatic reset from hiding failures.
+    -->
+  <arg name="odom_args" value="
+  --Reg/Force3DoF false
+    --Odom/ResetCountdown 3
+"/>
+
+  </include>
+
+  <!-- ========================================================= -->
+  <!-- Depth image -> PointCloud2                                -->
+  <!-- Publishes: /points                                        -->
+  <!-- ========================================================= -->
+  <node if="$(arg launch_depth2cloud)"
+        pkg="nodelet"
+        type="nodelet"
+        name="depth2cloud"
+        output="screen"
+        args="standalone depth_image_proc/point_cloud_xyz">
+    <remap from="image_rect"  to="$(arg depth_topic)"/>
+    <remap from="camera_info" to="$(arg camera_info_topic)"/>
+    <remap from="points"      to="$(arg depth_cloud_topic)"/>
+    <param name="queue_size" value="5"/>
+  </node>
+
+  <!-- ===================================================== -->
+  <!-- Voxblox ESDF server (integrates TSDF + computes ESDF)  -->
+  <!-- ===================================================== -->
+  <node name="esdf_server"
+        pkg="voxblox_ros"
+        type="esdf_server"
+        if="$(arg launch_voxblox)"
+        output="screen"
+        launch-prefix="$(arg voxblox_launch_prefix)"
+        args="--alsologtostderr"
+        clear_params="true">
+
+    <!-- Feed pointcloud directly (NO separate tsdf_server needed). Keep /points for planner compatibility. -->
+    <remap from="pointcloud" to="/points"/>
+
+    <param name="use_tf_transforms" value="true"/>
+    <!-- Keep odom for planner stability; do not change to map. -->
+    <param name="world_frame" value="odom"/>
+
+    <!-- Voxel config -->
+    <param name="tsdf_voxel_size" value="0.15"/>
+    <param name="tsdf_voxels_per_side" value="16"/>
+    <param name="esdf_voxel_size" value="0.15"/>
+    <param name="esdf_voxels_per_side" value="16"/>
+
+    <!-- Sensor range -->
+    <param name="min_ray_length_m" value="0.3"/>
+    <param name="max_ray_length_m" value="6.0"/>
+    <param name="truncation_distance" value="0.45"/>
+    <param name="voxel_carving_enabled" value="true"/>
+
+    <!-- Runtime caps -->
+    <param name="min_time_between_msgs_sec" value="0.05"/>   <!-- cap integration to ~20Hz -->
+    <param name="update_esdf_every_n_sec" value="0.05"/>     <!-- compute ESDF at ~20Hz -->
+
+    <!-- Correct ESDF max distance param name -->
+    <param name="esdf_max_distance_m" value="6.0"/>
+
+    <!-- CRITICAL: publish maps periodically (so /esdf_map_out has continuous messages) -->
+    <param name="publish_map_every_n_sec" value="0.05"/>     <!-- 20Hz publishing -->
+    <param name="publish_tsdf_map" value="true"/>
+    <param name="publish_esdf_map" value="true"/>
+
+    <!-- Optional debug outputs -->
+    <param name="publish_pointclouds" value="true"/>
+    <param name="publish_slices" value="true"/>
+
+    <!-- Keep mesh slow -->
+    <param name="update_mesh_every_n_sec" value="0.5"/>
+  </node>
+
+
+  <!-- ========================================================= -->
+  <!-- RViz                                                      -->
+  <!-- ========================================================= -->
+  <node if="$(arg launch_rviz)"
+        name="rviz"
+        pkg="rviz"
+        type="rviz"
+        args="-d $(arg rviz_config)"
+        output="screen"/>
+
+  <!-- ========================================================= -->
+  <!-- Drift/evaluation rosbag                                  -->
+  <!-- ========================================================= -->
+  <!-- <node if="$(arg record_drift_eval_bag)"
+        pkg="rosbag"
+        type="record"
+        name="drift_eval_bag"
+        output="screen"
+        args="-O $(arg drift_eval_bag_file)
+              /rtabmap/odom
+              /rtabmap/odom_info
+              /rtabmap/mapGraph
+              /best_view_point
+              /gazebo/model_states
+              /rosout
+              /tf
+              /tf_static
+              /clock"/> -->
+
+</launch>

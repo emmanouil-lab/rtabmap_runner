@@ -1,0 +1,65 @@
+<launch>
+
+<param name="use_sim_time" value="false" />
+
+  <!-- ===== Intel RealSense D455 ===== -->
+  <include file="$(find realsense2_camera)/launch/rs_camera.launch">
+    <arg name="align_depth" value="true"/>
+    <arg name="enable_gyro" value="true"/>
+    <arg name="enable_accel" value="true"/>
+    <arg name="unite_imu_method" value="linear_interpolation"/>
+  </include>
+
+  <!-- ===== IMU Filter (Complementary) : /camera/imu -> /camera/imu_filtered ===== -->
+  <node pkg="imu_complementary_filter" type="complementary_filter_node" name="imu_filter">
+    <param name="use_mag" value="false"/>
+    <param name="publish_tf" value="false"/>
+    <param name="world_frame" value="enu"/>
+    <remap from="imu/data_raw" to="/camera/imu"/>
+    <remap from="imu/data"     to="/camera/imu_filtered"/>
+  </node>
+
+
+
+  <!-- ===== RTAB-Map (RGB-D + IMU) ===== -->
+  <include file="$(find rtabmap_ros)/launch/rtabmap.launch">
+    <arg name="rtabmap_args" value="--delete_db_on_start"/>
+    <arg name="frame_id" value="camera_link"/>
+    <arg name="approx_sync" value="true"/>
+
+    <!-- Camera topics -->
+    <arg name="rgb_topic" value="/camera/color/image_raw"/>
+    <arg name="depth_topic" value="/camera/aligned_depth_to_color/image_raw"/>
+    <arg name="camera_info_topic" value="/camera/color/camera_info"/>
+
+    <!-- IMU with orientation -->
+    <arg name="imu_topic" value="/camera/imu_filtered"/>
+
+    <!-- Visualization -->
+    <arg name="rtabmapviz" value="false"/>
+    <arg name="rviz" value="true"/>
+  </include>
+
+    <!-- ===== Record με rosbag ===== -->
+  <node pkg="rosbag" type="record" name="d455_rtabmap_bag" output="screen"
+        args="-O /home/v4rl/ws/View_planning_ws/datasets/rtabmap_lab6.bag
+              /camera/color/image_raw
+              /camera/aligned_depth_to_color/image_raw
+              /camera/color/camera_info
+              /camera/imu_filtered
+              /tf
+              /tf_static
+              /rtabmap/mapData
+              /rtabmap/mapGraph
+              /mavros/vision_pose/pose_100hz
+              /vicon/neil_1/neil_1
+        " />
+</launch>
+
+
+  <!-- ===== RViz Visualization ===== -->
+  <!--
+  <node pkg="rviz" type="rviz" name="d455_rviz"
+        args="-d $(find rtabmap_runner)/rviz/d455_view.rviz"
+        output="screen" required="false"/>
+  -->
